@@ -1,0 +1,100 @@
+version: "3.9"
+
+services:
+  rabbitmq:
+    image: rabbitmq:3.12-management
+    container_name: sensor_rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: sensor_user
+      RABBITMQ_DEFAULT_PASS: sensor_pass
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - sensor_net
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: sensor_postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: sensor_user
+      POSTGRES_PASSWORD: sensor_pass
+      POSTGRES_DB: sensor_db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sensor_user -d sensor_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+    networks:
+      - sensor_net
+
+  api:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    container_name: sensor_api
+    ports:
+      - "5000:5000"
+    environment:
+      DATABASE_URL: postgresql://sensor_user:sensor_pass@postgres:5432/sensor_db
+      RABBITMQ_URL: amqp://sensor_user:sensor_pass@rabbitmq:5672/
+      FLASK_ENV: production
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - sensor_net
+    restart: unless-stopped
+
+  consumer:
+    build:
+      context: ./consumer
+      dockerfile: Dockerfile
+    container_name: sensor_consumer
+    environment:
+      DATABASE_URL: postgresql://sensor_user:sensor_pass@postgres:5432/sensor_db
+      RABBITMQ_URL: amqp://sensor_user:sensor_pass@rabbitmq:5672/
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - sensor_net
+    restart: unless-stopped
+
+  producer:
+    build:
+      context: ./producer
+      dockerfile: Dockerfile
+    container_name: sensor_producer
+    environment:
+      RABBITMQ_URL: amqp://sensor_user:sensor_pass@rabbitmq:5672/
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - sensor_net
+    restart: "no"
+
+volumes:
+  rabbitmq_data:
+  postgres_data:
+
+networks:
+  sensor_net:
+    driver: bridge
